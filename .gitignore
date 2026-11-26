@@ -1,9 +1,2 @@
 node_modules/
 .env
-PORT=3000
-DB_HOST=127.0.0.1
-DB_PORT=5432
-DB_USER=postgres
-DB_PASSWORD=gemeli02
-DB_NAME=kalerose_db
-AI_SERVICE_URL=http://127.0.0.1:8000
