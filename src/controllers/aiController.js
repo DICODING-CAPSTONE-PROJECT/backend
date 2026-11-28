@@ -22,22 +22,44 @@ export const sendChat = async (req, res) => {
     const sessionId = value.session_id || `sesi-${nanoid(10)}`;
 
     try {
-        // Panggil FastAPI RAG Chatbot
         const { data: aiData } = await axios.post(
             `${AI_SERVICE_URL}/api/v1/chat`,
             { session_id: sessionId, message, top_k },
             { timeout: 20000 }
         );
 
-        // Simpan riwayat chat ke PostgreSQL (ai_chat_histories)
         const chatId = `chat-${nanoid(10)}`;
         await db.query(
-            `INSERT INTO ai_chat_histories (id, session_id, user_prompt, ai_response, recommended_product_id)
-             VALUES ($1, $2, $3, $4, $5)`,
-            [chatId, sessionId, message, aiData.reply, null]
+            `INSERT INTO ai_chat_histories (
+                id,
+                session_id,
+                user_prompt,
+                ai_response,
+                recommended_product_id,
+                intent,
+                intent_confidence,
+                is_out_of_context,
+                slots,
+                missing_slots,
+                needs_whatsapp_redirect,
+                turn_count
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+            [
+                chatId,
+                aiData.session_id || sessionId,
+                message,
+                aiData.reply,
+                null,
+                aiData.intent ?? null,
+                aiData.intent_confidence ?? null,
+                Boolean(aiData.is_out_of_context),
+                aiData.slots ? JSON.stringify(aiData.slots) : null,
+                aiData.missing_slots ? JSON.stringify(aiData.missing_slots) : null,
+                Boolean(aiData.needs_whatsapp_redirect),
+                aiData.turn_count ?? 1
+            ]
         );
 
-        // Kembalikan respons lengkap dari AI + chat_id database ke frontend
         return res.json({
             status: 'success',
             data: {
@@ -56,7 +78,6 @@ export const sendChat = async (req, res) => {
             }
         });
     } catch (err) {
-        // Teruskan error validasi 422 dari FastAPI jika ada
         if (err.response?.status === 422) {
             return res.status(422).json(err.response.data);
         }
@@ -68,12 +89,12 @@ export const sendChat = async (req, res) => {
     }
 };
 
-// 2. GET /api/v1/ai/sessions/:sessionId (Ambil riwayat sesi dari DB atau FastAPI)
+// 2. GET /api/v1/ai/sessions/:sessionId
 export const getChatSession = async (req, res) => {
     const { sessionId } = req.params;
     try {
         const { rows } = await db.query(
-            `SELECT id, session_id, user_prompt, ai_response, created_at
+            `SELECT id, session_id, user_prompt, ai_response, intent, intent_confidence, needs_whatsapp_redirect, created_at
              FROM ai_chat_histories
              WHERE session_id = $1
              ORDER BY created_at ASC`,
@@ -81,12 +102,12 @@ export const getChatSession = async (req, res) => {
         );
         return res.json({ status: 'success', data: rows });
     } catch (err) {
-        console.error(err);
+        console.error('getChatSession error:', err);
         return res.status(500).json({ status: 'error', message: 'Gagal memuat riwayat percakapan.' });
     }
 };
 
-// 3. DELETE /api/v1/ai/sessions/:sessionId (Reset state percakapan di FastAPI)
+// 3. DELETE /api/v1/ai/sessions/:sessionId
 export const resetChatSession = async (req, res) => {
     const { sessionId } = req.params;
     try {

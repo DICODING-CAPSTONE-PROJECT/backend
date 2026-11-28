@@ -10,10 +10,14 @@ CREATE TABLE users (
 
 CREATE TABLE products (
     id VARCHAR(50) PRIMARY KEY,
-    name VARCHAR(100) NOT NULL,
+    sku VARCHAR(50) UNIQUE,
+    name VARCHAR(150) NOT NULL,
     category VARCHAR(50),
+    occasion VARCHAR(100),
     price INT NOT NULL CHECK (price >= 0),
     stock INT NOT NULL DEFAULT 0 CHECK (stock >= 0),
+    stock_status VARCHAR(30) NOT NULL DEFAULT 'Available'
+        CHECK (stock_status IN ('Available', 'Sold Out Today')),
     tags TEXT,
     description TEXT,
     image_url TEXT,
@@ -55,9 +59,36 @@ CREATE TABLE order_items (
     order_id VARCHAR(50) NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
     product_id VARCHAR(50) REFERENCES products(id) ON DELETE SET NULL,
     product_name_snapshot TEXT,
-
     quantity INT CHECK (quantity IS NULL OR quantity > 0),
     price_at_purchase INT NOT NULL CHECK (price_at_purchase >= 0)
+);
+
+CREATE TABLE events (
+    id VARCHAR(50) PRIMARY KEY,
+    title VARCHAR(150) NOT NULL,
+    event_type VARCHAR(30) NOT NULL
+        CHECK (event_type IN ('Bulanan', 'Harian')),
+    event_date DATE NOT NULL,
+    start_time TIME NOT NULL,
+    end_time TIME NOT NULL,
+    quota_max INT NOT NULL CHECK (quota_max > 0),
+    quota_filled INT NOT NULL DEFAULT 0 CHECK (quota_filled >= 0),
+    price INT NOT NULL DEFAULT 0 CHECK (price >= 0),
+    image_url TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE event_participants (
+    id VARCHAR(50) PRIMARY KEY,
+    event_id VARCHAR(50) NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    participant_name VARCHAR(100) NOT NULL,
+    email VARCHAR(100) NOT NULL,
+    whatsapp VARCHAR(20) NOT NULL,
+    ticket_qty INT NOT NULL DEFAULT 1 CHECK (ticket_qty > 0),
+    payment_status VARCHAR(20) NOT NULL DEFAULT 'Pending'
+        CHECK (payment_status IN ('Paid', 'Pending', 'Failed')),
+    registration_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE ai_chat_histories (
@@ -66,5 +97,12 @@ CREATE TABLE ai_chat_histories (
     user_prompt TEXT NOT NULL,
     ai_response TEXT NOT NULL,
     recommended_product_id VARCHAR(50) REFERENCES products(id) ON DELETE SET NULL,
+    intent VARCHAR(50),
+    intent_confidence REAL,
+    is_out_of_context BOOLEAN NOT NULL DEFAULT FALSE,
+    slots JSONB,
+    missing_slots JSONB,
+    needs_whatsapp_redirect BOOLEAN NOT NULL DEFAULT FALSE,
+    turn_count INT NOT NULL DEFAULT 1,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

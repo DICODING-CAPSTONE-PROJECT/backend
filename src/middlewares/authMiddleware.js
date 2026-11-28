@@ -19,7 +19,8 @@ export const verifyAdmin = (req, res, next) => {
 
 export const verifySuperAdmin = (req, res, next) => {
     verifyAdmin(req, res, () => {
-        if (req.user.role !== 'super_admin') {
+        // Nilai role harus sama dengan CHECK di tabel users: 'superadmin'
+        if (req.user.role !== 'superadmin') {
             return res.status(403).json({ status: 'error', message: 'Akses ditolak. Khusus Super Admin.' });
         }
         next();
