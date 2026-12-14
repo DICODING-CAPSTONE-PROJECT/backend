@@ -11,11 +11,14 @@ const chatSchema = Joi.object({
     top_k: Joi.number().integer().min(1).max(10).default(5)
 });
 
-// 1. POST /api/v1/ai/chat
+
 export const sendChat = async (req, res) => {
     const { error, value } = chatSchema.validate(req.body);
     if (error) {
-        return res.status(400).json({ status: 'error', message: error.details[0].message });
+        return res.status(400).json({
+            status: 'error',
+            message: 'Pesan tidak valid atau terlalu panjang (maksimal 1000 karakter).'
+        });
     }
 
     const { message, top_k } = value;
@@ -29,36 +32,33 @@ export const sendChat = async (req, res) => {
         );
 
         const chatId = `chat-${nanoid(10)}`;
-        await db.query(
-            `INSERT INTO ai_chat_histories (
-                id,
-                session_id,
-                user_prompt,
-                ai_response,
-                recommended_product_id,
-                intent,
-                intent_confidence,
-                is_out_of_context,
-                slots,
-                missing_slots,
-                needs_whatsapp_redirect,
-                turn_count
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-            [
-                chatId,
-                aiData.session_id || sessionId,
-                message,
-                aiData.reply,
-                null,
-                aiData.intent ?? null,
-                aiData.intent_confidence ?? null,
-                Boolean(aiData.is_out_of_context),
-                aiData.slots ? JSON.stringify(aiData.slots) : null,
-                aiData.missing_slots ? JSON.stringify(aiData.missing_slots) : null,
-                Boolean(aiData.needs_whatsapp_redirect),
-                aiData.turn_count ?? 1
-            ]
-        );
+
+        // Pisahkan try/catch DB agar balasan AI tetap terkirim meski log DB bermasalah
+        try {
+            await db.query(
+                `INSERT INTO ai_chat_histories (
+                    id, session_id, user_prompt, ai_response, recommended_product_id,
+                    intent, intent_confidence, is_out_of_context, slots,
+                    missing_slots, needs_whatsapp_redirect, turn_count
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+                [
+                    chatId,
+                    aiData.session_id || sessionId,
+                    message,
+                    aiData.reply,
+                    null,
+                    aiData.intent ?? null,
+                    aiData.intent_confidence ?? null,
+                    Boolean(aiData.is_out_of_context),
+                    aiData.slots ? JSON.stringify(aiData.slots) : null,
+                    aiData.missing_slots ? JSON.stringify(aiData.missing_slots) : null,
+                    Boolean(aiData.needs_whatsapp_redirect),
+                    aiData.turn_count ?? 1
+                ]
+            );
+        } catch (dbErr) {
+            console.error('Gagal menyimpan riwayat chat ke DB:', dbErr.message);
+        }
 
         return res.json({
             status: 'success',
@@ -78,18 +78,36 @@ export const sendChat = async (req, res) => {
             }
         });
     } catch (err) {
-        if (err.response?.status === 422) {
-            return res.status(422).json(err.response.data);
-        }
         console.error('AI Service Error:', err.message);
+
+        if (err.response?.status === 422) {
+            return res.status(422).json({
+                status: 'error',
+                message: 'Format pesan tidak dapat diproses oleh layanan AI.'
+            });
+        }
+
+        if (err.code === 'ECONNABORTED') {
+            return res.status(504).json({
+                status: 'error',
+                message: 'Layanan Floral Assistant sedang sibuk dan membutuhkan waktu terlalu lama. Silakan coba lagi.'
+            });
+        }
+
+        if (err.code === 'ECONNREFUSED' || !err.response) {
+            return res.status(503).json({
+                status: 'error',
+                message: 'Layanan AI Chatbot sedang tidak tersedia sementara waktu. Silakan hubungi admin via WhatsApp.'
+            });
+        }
+
         return res.status(502).json({
             status: 'error',
-            message: 'Layanan AI Chatbot sedang tidak dapat dihubungi.'
+            message: 'Terjadi kendala pada layanan AI Chatbot. Silakan coba beberapa saat lagi.'
         });
     }
 };
 
-// 2. GET /api/v1/ai/sessions/:sessionId
 export const getChatSession = async (req, res) => {
     const { sessionId } = req.params;
     try {

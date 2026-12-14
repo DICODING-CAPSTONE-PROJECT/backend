@@ -14,12 +14,20 @@ const eventSchema = Joi.object({
 });
 
 const participantSchema = Joi.object({
-    event_id: Joi.string().max(50).required(),
+    event_id: Joi.string().max(50).allow('', null),
+    event_title: Joi.string().max(150).allow('', null),
     participant_name: Joi.string().min(2).max(100).required(),
     email: Joi.string().email().required(),
-    whatsapp: Joi.string().min(10).max(20).required(),
-    ticket_qty: Joi.number().integer().min(1).default(1)
-});
+    whatsapp: Joi.string().min(8).max(20).required().messages({
+        'string.min': 'Nomor WhatsApp/telepon minimal 8 digit.',
+        'string.empty': 'Nomor WhatsApp/telepon wajib diisi.'
+    }),
+    ticket_qty: Joi.number().integer().min(1).default(1),
+    is_consent_given: Joi.boolean().valid(true).required().messages({
+        'any.only': 'Anda wajib menyetujui kebijakan penyimpanan data pribadi (UU PDP & ITE).',
+        'any.required': 'Persetujuan penyimpanan data pribadi wajib dicentang.'
+    })
+}).or('event_id', 'event_title');
 
 // --- EVENTS ---
 export const getEvents = async (req, res) => {
@@ -118,10 +126,19 @@ export const deleteEvent = async (req, res) => {
 export const getParticipants = async (req, res) => {
     try {
         const { rows } = await db.query(`
-            SELECT p.*, e.title AS event_title
+            SELECT
+                p.id,
+                p.event_id,
+                p.participant_name,
+                p.email,
+                p.whatsapp,
+                p.ticket_qty,
+                COALESCE(p.payment_status, 'Pending') AS payment_status,
+                COALESCE(p.registration_date, p.consent_at, CURRENT_TIMESTAMP) AS registration_date,
+                e.title AS event_title
             FROM event_participants p
             JOIN events e ON p.event_id = e.id
-            ORDER BY p.registration_date DESC
+            ORDER BY COALESCE(p.registration_date, p.consent_at) DESC
         `);
         return res.json({ status: 'success', data: rows });
     } catch (err) {
@@ -131,44 +148,86 @@ export const getParticipants = async (req, res) => {
 };
 
 export const registerParticipant = async (req, res) => {
-    const { error, value } = participantSchema.validate(req.body);
+    const normalizedBody = {
+        event_id: req.body.event_id || null,
+        event_title: req.body.event_title || req.body.workshop_title || null,
+        participant_name: req.body.participant_name || req.body.name,
+        email: req.body.email,
+        whatsapp: String(req.body.whatsapp || req.body.phone || '').replace(/\s+/g, ''),
+        ticket_qty: req.body.ticket_qty ?? req.body.tickets ?? 1,
+        is_consent_given: req.body.is_consent_given ?? req.body.agreement ?? false
+    };
+
+    const { error, value } = participantSchema.validate(normalizedBody);
     if (error) {
         return res.status(400).json({ status: 'error', message: error.details[0].message });
     }
 
-    const { event_id, participant_name, email, whatsapp, ticket_qty } = value;
+    const { event_id, event_title, participant_name, email, whatsapp, ticket_qty, is_consent_given } = value;
     const participantId = `prt-${nanoid(10)}`;
 
     const client = await db.connect();
     try {
         await client.query('BEGIN');
 
-        const { rows: events } = await client.query(
-            'SELECT quota_max, quota_filled FROM events WHERE id = $1 FOR UPDATE',
-            [event_id]
-        );
+        let resolvedEventId = event_id;
+        let eventRows = [];
 
-        if (events.length === 0) {
+        if (resolvedEventId) {
+            const resById = await client.query(
+                'SELECT id, quota_max, quota_filled FROM events WHERE id = $1 FOR UPDATE',
+                [resolvedEventId]
+            );
+            eventRows = resById.rows;
+        }
+
+        if (eventRows.length === 0 && event_title) {
+            const resByTitle = await client.query(
+                'SELECT id, quota_max, quota_filled FROM events WHERE LOWER(title) = LOWER($1) FOR UPDATE',
+                [event_title.trim()]
+            );
+            eventRows = resByTitle.rows;
+            if (eventRows.length > 0) {
+                resolvedEventId = eventRows[0].id;
+            }
+        }
+
+        if (eventRows.length === 0 && event_title) {
+            const newEventId = `evt-${nanoid(10)}`;
+            const insertedEvent = await client.query(
+                `INSERT INTO events (
+                    id, title, event_type, event_date, start_time, end_time, quota_max, quota_filled, price
+                 ) VALUES ($1, $2, 'Bulanan', CURRENT_DATE + INTERVAL '14 days', '10:00', '12:30', 20, 0, 350000)
+                 RETURNING id, quota_max, quota_filled`,
+                [newEventId, event_title.trim()]
+            );
+            eventRows = insertedEvent.rows;
+            resolvedEventId = newEventId;
+        }
+
+        if (eventRows.length === 0 || !resolvedEventId) {
             await client.query('ROLLBACK');
             return res.status(404).json({ status: 'error', message: 'Event tidak ditemukan.' });
         }
 
-        const event = events[0];
-        if (event.quota_filled + ticket_qty > event.quota_max) {
+        const event = eventRows[0];
+        if ((event.quota_filled || 0) + ticket_qty > event.quota_max) {
             await client.query('ROLLBACK');
             return res.status(400).json({ status: 'error', message: 'Kuota event tidak mencukupi.' });
         }
 
         const { rows } = await client.query(
-            `INSERT INTO event_participants (id, event_id, participant_name, email, whatsapp, ticket_qty)
-             VALUES ($1, $2, $3, $4, $5, $6)
+            `INSERT INTO event_participants (
+                id, event_id, participant_name, email, whatsapp, ticket_qty, payment_status, registration_date, is_consent_given, consent_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, 'Pending', CURRENT_TIMESTAMP, $7, CURRENT_TIMESTAMP)
              RETURNING *`,
-            [participantId, event_id, participant_name, email, whatsapp, ticket_qty]
+            [participantId, resolvedEventId, participant_name, email, whatsapp, ticket_qty, is_consent_given]
         );
 
         await client.query(
-            'UPDATE events SET quota_filled = quota_filled + $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
-            [ticket_qty, event_id]
+            'UPDATE events SET quota_filled = COALESCE(quota_filled, 0) + $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+            [ticket_qty, resolvedEventId]
         );
 
         await client.query('COMMIT');
