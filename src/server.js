@@ -35,6 +35,11 @@ app.use((req, res) => {
     res.status(404).json({ status: 'error', message: 'Endpoint tidak ditemukan.' });
 });
 
-app.listen(PORT, () => {
-    console.log(`Server berjalan di http://localhost:${PORT}`);
-});
+// Jalankan app.listen hanya di lokal, bukan saat di-deploy ke Vercel
+if (!process.env.VERCEL) {
+    app.listen(PORT, () => {
+        console.log(`Server berjalan di http://localhost:${PORT}`);
+    });
+}
+
+export default app;
